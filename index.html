@@ -955,11 +955,22 @@
                 if (manualNotify) showToast('บันทึกข้อมูลลงเครื่องเรียบร้อยแล้วค่ะ (ยังไม่ได้ใส่ลิงก์ Google Sheet)');
                 return;
             }
+            if (!url.includes('/exec')) {
+                if (manualNotify) showToast('ลิงก์ไม่ถูกต้อง! ต้องเป็นลิงก์ Web App ที่ลงท้ายด้วย /exec ค่ะ');
+                return;
+            }
             try {
-                await fetch(url, {
+                // บีบอัด/ตัดขนาดสลิปใน payload หากใหญ่เกิน 45,000 ตัวอักษร (ขีดจำกัดต่อช่องของ Google Sheets คือ 50,000 ตัวอักษร)
+                const safeTopupLogs = storeData.topupLogs.map(log => {
+                    if (log.slipImage && log.slipImage.length > 42000) {
+                        return { ...log, slipImage: '' };
+                    }
+                    return log;
+                });
+
+                const res = await fetch(url, {
                     method: 'POST',
-                    mode: 'no-cors',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
                     body: JSON.stringify({
                         action: 'syncAll',
                         payload: {
@@ -968,31 +979,42 @@
                             mailAccounts: storeData.mailAccounts,
                             users: storeData.users,
                             orders: storeData.orders,
-                            topupLogs: storeData.topupLogs,
+                            topupLogs: safeTopupLogs,
                             reviews: storeData.reviews,
                             settings: [storeData.settings]
                         }
                     })
                 });
-                if (manualNotify) {
-                    playCuteSuccessSound();
-                    showToast('ซิงค์ข้อมูลลง Google Sheets เรียบร้อยแล้วค่ะ!');
+                const result = await res.json();
+                if (result && result.status === 'success') {
+                    if (manualNotify) {
+                        playCuteSuccessSound();
+                        showToast('บันทึกลง Google Sheets สำเร็จแล้วค่ะ! (' + (result.syncedAt || 'เรียบร้อย') + ')');
+                    }
+                } else {
+                    throw new Error((result && result.message) || 'Unknown error');
                 }
             } catch (err) {
-                if (manualNotify) showToast('ไม่สามารถเชื่อมต่อ Google Sheets ได้ กรุณาเช็กลิงก์อีกครั้ง');
+                console.error('Google Sheet Sync Error:', err);
+                if (manualNotify) {
+                    showToast('บันทึกไม่สำเร็จ! กรุณาเช็กว่าใน Apps Script ตั้งสิทธิ์เป็น "ทุกคน (Anyone)" และใช้ลิงก์ /exec ค่ะ');
+                }
             }
         }
 
-        async function syncFromGoogleSheet() {
+        async function syncFromGoogleSheet(manualNotify = false) {
             const url = (storeData.settings.googleScriptUrl || '').trim();
-            if (!url) return;
+            if (!url) {
+                if (manualNotify) showToast('กรุณาวางลิงก์ Google Apps Script (/exec) ก่อนนะคะ');
+                return;
+            }
             try {
                 const res = await fetch(url);
                 const json = await res.json();
                 if (json && json.status === 'success' && json.data) {
                     const d = json.data;
                     if (Array.isArray(d.categories) && d.categories.length) storeData.categories = d.categories;
-                    if (Array.isArray(d.products) && d.products.length) storeData.products = d.products;
+                    if (Array.isArray(d.products)) storeData.products = d.products;
                     if (Array.isArray(d.mailAccounts)) storeData.mailAccounts = d.mailAccounts;
                     if (Array.isArray(d.users) && d.users.length) storeData.users = d.users;
                     if (Array.isArray(d.orders)) storeData.orders = d.orders;
@@ -1004,8 +1026,16 @@
                     saveStoreData();
                     applySettingsToUI();
                     renderAll();
+                    if (manualNotify) {
+                        playCuteSuccessSound();
+                        showToast('เชื่อมต่อและดึงข้อมูลจาก Google Sheets สำเร็จค่ะ!');
+                    }
                 }
-            } catch (e) {}
+            } catch (e) {
+                if (manualNotify) {
+                    showToast('เชื่อมต่อชีตไม่สำเร็จ กรุณาตรวจสอบลิงก์ /exec และสิทธิ์การเข้าถึง (Anyone) ค่ะ');
+                }
+            }
         }
 
         // ============================================================================
@@ -1875,7 +1905,13 @@
                         </div>
                         <div class="sm:col-span-2">
                             <label class="block mb-1 font-semibold">ลิงก์ Google Apps Script (/exec)</label>
-                            <input type="text" id="setGoogleScriptUrl" value="${s.googleScriptUrl || ''}" placeholder="https://script.google.com/macros/s/.../exec" class="w-full px-3 py-2 rounded-xl border">
+                            <div class="flex flex-col sm:flex-row gap-2">
+                                <input type="text" id="setGoogleScriptUrl" value="${s.googleScriptUrl || ''}" placeholder="https://script.google.com/macros/s/.../exec" class="flex-1 px-3 py-2 rounded-xl border">
+                                <button type="button" onclick="testAndPullGoogleSheet()" class="px-4 py-2 rounded-xl bg-[#17191D] hover:bg-[#262932] border border-[#DEBFD0]/40 text-[#DEBFD0] font-bold cursor-pointer shrink-0 flex items-center justify-center gap-1">
+                                    <i data-lucide="refresh-cw" class="w-3.5 h-3.5 pointer-events-none"></i>
+                                    <span class="pointer-events-none">ทดสอบ / ดึงข้อมูลจากชีต</span>
+                                </button>
+                            </div>
                         </div>
                     </div>
                     <button type="button" onclick="adminSaveAllSettings()" class="px-6 py-2.5 rounded-xl bg-[#DEBFD0] text-[#17191D] font-bold cursor-pointer">
@@ -1885,6 +1921,14 @@
             }
 
             lucide.createIcons();
+        }
+
+        function testAndPullGoogleSheet() {
+            const urlInput = document.getElementById('setGoogleScriptUrl');
+            if (!urlInput) return;
+            storeData.settings.googleScriptUrl = urlInput.value.trim();
+            saveStoreData();
+            syncFromGoogleSheet(true);
         }
 
         function previewAdminBgMusic() {
